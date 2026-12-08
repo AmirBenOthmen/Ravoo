@@ -6,6 +6,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { EarnCard, Metric } from '../../components/parts'
 import { Screen } from '../../components/layout'
 import { Button, Field, Icon } from '../../components/ui'
+import { weekDates } from '../../lib/dates'
 import { useStore } from '../../lib/store'
 import { colors, fonts, radius, softShadow } from '../../lib/theme'
 
@@ -38,7 +39,12 @@ export default function FinancesScreen() {
   const fee = Math.round((collected + upcoming) * 0.03)
   const spent = expenses.reduce((sum, expense) => sum + expense.amount, 0)
   const net = collected + upcoming - fee - spent
-  const paidThisWeek = payouts.some((payout) => payout.date === 'This week')
+  // One payout request per week.
+  const weekStart = weekDates[0].toISOString().slice(0, 10)
+  const paidThisWeek = payouts.some(
+    (payout) => payout.status === 'Processing' && payout.date >= weekStart,
+  )
+  const payable = Math.max(0, collected - fee)
 
   const exportCsv = async () => {
     const header = 'Client,Service,Day,Time,Price (DT),Status'
@@ -124,8 +130,12 @@ export default function FinancesScreen() {
               showToast('Payout already requested this week')
               return
             }
-            addPayout({ date: 'This week', amount: collected - fee })
-            showToast(`Payout of ${collected - fee} DT requested`)
+            if (payable <= 0) {
+              showToast('Nothing to pay out yet. Complete some appointments first.')
+              return
+            }
+            addPayout({ date: new Date().toISOString().slice(0, 10), amount: payable, status: 'Processing' })
+            showToast(`Payout of ${payable} DT requested`)
           }}
         />
         <Button
@@ -203,16 +213,16 @@ export default function FinancesScreen() {
             <View
               style={[
                 styles.payoutStatus,
-                payout.date === 'This week' && { backgroundColor: colors.amberSoft },
+                payout.status === 'Processing' && { backgroundColor: colors.amberSoft },
               ]}
             >
               <Text
                 style={[
                   styles.payoutStatusText,
-                  payout.date === 'This week' && { color: colors.amber },
+                  payout.status === 'Processing' && { color: colors.amber },
                 ]}
               >
-                {payout.date === 'This week' ? 'Processing' : 'Paid'}
+                {payout.status === 'Processing' ? 'Processing' : 'Paid'}
               </Text>
             </View>
           </View>

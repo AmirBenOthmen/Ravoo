@@ -1,10 +1,12 @@
-import { supabase } from './supabase'
+import { http } from './http'
 import type {
   Appt,
   ApptStatus,
+  BusySlot,
   ClientNote,
   ClientRecord,
   Expense,
+  Message,
   Payout,
   PortfolioItem,
   Pro,
@@ -13,12 +15,10 @@ import type {
   WorkingHours,
 } from './types'
 
-export const SAMI_PRO_ID = '11111111-1111-1111-1111-111111111111'
-export const SAMI_PRO_SLUG = 'sami-barber'
-
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/** Server ids are UUIDs; anything else is an unsaved, local-only row. */
 export const isUuid = (value: unknown): value is string =>
   typeof value === 'string' && UUID_RE.test(value)
 
@@ -26,9 +26,22 @@ function logError(scope: string, error: unknown) {
   console.warn(`[Ravoo] ${scope} failed:`, error)
 }
 
+const errorText = (error: unknown, fallback: string) =>
+  error instanceof Error ? error.message : fallback
+
 function number(value: unknown, fallback = 0) {
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed : fallback
+}
+
+/** Runs a request and returns `fallback` (after logging) when it fails. */
+async function safe<T>(scope: string, fallback: T, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    logError(scope, error)
+    return fallback
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -44,54 +57,51 @@ function mapPro(row: any): Pro {
   }
 }
 
-export async function fetchPros(): Promise<Pro[]> {
+export const fetchPros = () =>
+  safe('fetchPros', [] as Pro[], async () =>
+    (await http<any[]>('GET', '/pros')).map(mapPro),
+  )
+
+export const fetchProProfile = (slug: string) =>
+  safe('fetchProProfile', null as Pro | null, async () =>
+    mapPro(await http('GET', `/pros/${encodeURIComponent(slug)}`)),
+  )
+
+/** The signed-in user's own business, or null. */
+export const fetchMyPro = () =>
+  safe('fetchMyPro', null as Pro | null, async () => {
+    const row = await http<any>('GET', '/pros/me')
+    return row ? mapPro(row) : null
+  })
+
+export type NewProInput = {
+  business_name: string
+  owner_name?: string
+  profession: string
+  address: string
+  phone?: string
+  bio?: string
+  avatar_url?: string
+  /** Optional first portfolio photo (data URI or URL). */
+  portfolio_image?: string
+  services: { name: string; duration: string; price: number }[]
+}
+
+export async function createMyPro(
+  input: NewProInput,
+): Promise<{ pro: Pro | null; error: string | null }> {
   try {
-    const { data, error } = await supabase
-      .from('pros')
-      .select('*')
-      .order('rating', { ascending: false })
-    if (error) throw error
-    return (data ?? []).map(mapPro)
+    return { pro: mapPro(await http('POST', '/pros/me', input)), error: null }
   } catch (error) {
-    logError('fetchPros', error)
-    return []
+    logError('createMyPro', error)
+    return { pro: null, error: errorText(error, 'Could not create your profile') }
   }
 }
 
-export async function fetchProProfile(
-  slug = SAMI_PRO_SLUG,
-): Promise<Pro | null> {
-  try {
-    const { data, error } = await supabase
-      .from('pros')
-      .select('*')
-      .eq('slug', slug)
-      .maybeSingle()
-    if (error) throw error
-    return data ? mapPro(data) : null
-  } catch (error) {
-    logError('fetchProProfile', error)
-    return null
-  }
-}
-
-export async function updateProProfile(
-  proId: string,
-  patch: Partial<Pro>,
-): Promise<boolean> {
-  try {
-    const { error } = await supabase.from('pros').update(patch).eq('id', proId)
-    if (error) throw error
-    return true
-  } catch (error) {
-    logError('updateProProfile', error)
-    return false
-  }
-}
-
-export async function setProPaused(proId: string, paused: boolean) {
-  return updateProProfile(proId, { is_paused: paused })
-}
+export const updateMyPro = (patch: Partial<Pro>) =>
+  safe('updateMyPro', null as Pro | null, async () =>
+    mapPro(await http('PATCH', '/pros/me', patch)),
+  )
 
 /* -------------------------------------------------------------------------- */
 /*  Services                                                                  */
@@ -107,74 +117,29 @@ const mapService = (item: any): Service => ({
   is_active: item.is_active,
 })
 
-export async function fetchServices(
-  proId: string = SAMI_PRO_ID,
-): Promise<Service[]> {
-  try {
-    const { data, error } = await supabase
-      .from('services')
-      .select('*')
-      .eq('pro_id', proId)
-      .eq('is_active', true)
-      .order('price', { ascending: true })
-    if (error) throw error
-    return (data ?? []).map(mapService)
-  } catch (error) {
-    logError('fetchServices', error)
-    return []
-  }
-}
+export const fetchServices = (proId: string) =>
+  safe('fetchServices', [] as Service[], async () =>
+    (await http<any[]>('GET', `/pros/${proId}/services`)).map(mapService),
+  )
 
-export async function saveServicesToDb(
+export async function saveMyServices(
   services: Service[],
-  proId: string = SAMI_PRO_ID,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; services?: Service[]; error?: string }> {
   try {
-    const existing = await fetchServices(proId)
-    const kept = new Set(services.map((service) => service.id).filter(Boolean))
-    const removed = existing.filter(
-      (service) => service.id && !kept.has(service.id),
-    )
-
-    if (removed.length > 0) {
-      const { error } = await supabase
-        .from('services')
-        .update({ is_active: false })
-        .in(
-          'id',
-          removed.map((service) => service.id),
-        )
-      if (error) throw error
-    }
-
-    for (const service of services) {
-      const row = {
-        pro_id: proId,
+    const rows = await http<any[]>(
+      'PUT',
+      '/pros/me/services',
+      services.map((service) => ({
+        id: isUuid(service.id) ? service.id : undefined,
         name: service.name,
         duration: service.duration,
-        duration_minutes: Number.parseInt(service.duration, 10) || 30,
         price: service.price,
-        is_active: true,
-      }
-      if (isUuid(service.id)) {
-        const { error } = await supabase
-          .from('services')
-          .update(row)
-          .eq('id', service.id)
-        if (error) throw error
-      } else {
-        const { error } = await supabase.from('services').insert(row)
-        if (error) throw error
-      }
-    }
-
-    return { ok: true }
+      })),
+    )
+    return { ok: true, services: rows.map(mapService) }
   } catch (error) {
-    logError('saveServicesToDb', error)
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : 'Could not publish prices',
-    }
+    logError('saveMyServices', error)
+    return { ok: false, error: errorText(error, 'Could not publish prices') }
   }
 }
 
@@ -182,46 +147,19 @@ export async function saveServicesToDb(
 /*  Working hours                                                             */
 /* -------------------------------------------------------------------------- */
 
-export async function fetchWorkingHours(
-  proId: string = SAMI_PRO_ID,
-): Promise<WorkingHours[]> {
-  try {
-    const { data, error } = await supabase
-      .from('working_hours')
-      .select('*')
-      .eq('pro_id', proId)
-      .order('day_of_week', { ascending: true })
-    if (error) throw error
-    return (data ?? []) as WorkingHours[]
-  } catch (error) {
-    logError('fetchWorkingHours', error)
-    return []
-  }
-}
+export const fetchWorkingHours = (proId: string) =>
+  safe('fetchWorkingHours', [] as WorkingHours[], () =>
+    http<WorkingHours[]>('GET', `/pros/${proId}/hours`),
+  )
 
-export async function saveWorkingHours(
-  proId: string,
+export async function saveMyHours(
   hours: WorkingHours[],
-): Promise<boolean> {
+): Promise<{ hours: WorkingHours[] | null; error: string | null }> {
   try {
-    for (const slot of hours) {
-      const { error } = await supabase.from('working_hours').upsert(
-        {
-          pro_id: proId,
-          day_of_week: slot.day_of_week,
-          day_name: slot.day_name,
-          start_time: slot.start_time,
-          end_time: slot.end_time,
-          is_enabled: slot.is_enabled,
-        },
-        { onConflict: 'pro_id,day_of_week' },
-      )
-      if (error) throw error
-    }
-    return true
+    return { hours: await http<WorkingHours[]>('PUT', '/pros/me/hours', hours), error: null }
   } catch (error) {
-    logError('saveWorkingHours', error)
-    return false
+    logError('saveMyHours', error)
+    return { hours: null, error: errorText(error, 'Could not save working hours') }
   }
 }
 
@@ -229,7 +167,7 @@ export async function saveWorkingHours(
 /*  Appointments                                                              */
 /* -------------------------------------------------------------------------- */
 
-function mapAppointment(row: any): Appt {
+export function mapAppointment(row: any): Appt {
   return {
     id: row.id,
     pro_id: row.pro_id,
@@ -246,62 +184,41 @@ function mapAppointment(row: any): Appt {
   }
 }
 
-export async function fetchAppointments(proId?: string): Promise<Appt[]> {
-  try {
-    let request = supabase
-      .from('appointments')
-      .select('*')
-      .order('created_at', { ascending: false })
-    if (proId) request = request.eq('pro_id', proId)
-    const { data, error } = await request
-    if (error) throw error
-    return (data ?? []).map(mapAppointment)
-  } catch (error) {
-    logError('fetchAppointments', error)
-    return []
-  }
-}
+/** `pro` = the signed-in pro's agenda; `client` = bookings the user made. */
+export const fetchAppointments = (scope: 'pro' | 'client') =>
+  safe('fetchAppointments', [] as Appt[], async () =>
+    (await http<any[]>('GET', `/appointments?scope=${scope}`)).map(mapAppointment),
+  )
+
+export const fetchBusySlots = (proId: string) =>
+  safe('fetchBusySlots', [] as BusySlot[], () =>
+    http<BusySlot[]>('GET', `/pros/${proId}/busy`),
+  )
 
 export async function createAppointment(appt: {
+  /** Set when a client books another pro; omitted for the pro's own agenda. */
   pro_id?: string
-  client_id?: string | null
-  client: string
+  as?: 'client'
+  client?: string
   service: string
   service_id?: string | null
   day: string
   time: string
-  price: number
+  price?: number
   status?: ApptStatus
   is_block?: boolean
   notes?: string
-}): Promise<Appt | null> {
+}): Promise<{ appt: Appt | null; error: string | null }> {
   try {
-    const { data, error } = await supabase
-      .from('appointments')
-      .insert({
-        pro_id: appt.pro_id || SAMI_PRO_ID,
-        client_id: appt.client_id || null,
-        client_name: appt.client,
-        service_name: appt.service,
-        service_id: appt.service_id || null,
-        day: appt.day,
-        time: appt.time,
-        price: appt.price,
-        status: appt.status || 'Pending',
-        is_block: Boolean(appt.is_block),
-        notes: appt.notes || '',
-      })
-      .select()
-      .single()
-    if (error) throw error
-    return data ? mapAppointment(data) : null
+    const row = await http('POST', '/appointments', appt)
+    return { appt: mapAppointment(row), error: null }
   } catch (error) {
     logError('createAppointment', error)
-    return null
+    return { appt: null, error: errorText(error, 'Could not save the booking') }
   }
 }
 
-export async function updateAppointment(
+export const updateAppointment = (
   id: string,
   patch: {
     day?: string
@@ -313,56 +230,16 @@ export async function updateAppointment(
     service_name?: string
     is_block?: boolean
   },
-): Promise<boolean> {
-  try {
-    const { error } = await supabase
-      .from('appointments')
-      .update(patch)
-      .eq('id', id)
-    if (error) throw error
+) =>
+  safe('updateAppointment', null as Appt | null, async () =>
+    mapAppointment(await http('PATCH', `/appointments/${id}`, patch)),
+  )
+
+export const deleteAppointment = (id: string) =>
+  safe('deleteAppointment', false, async () => {
+    await http('DELETE', `/appointments/${id}`)
     return true
-  } catch (error) {
-    logError('updateAppointment', error)
-    return false
-  }
-}
-
-export async function updateAppointmentStatusInDb(
-  id: string | number,
-  status: ApptStatus,
-): Promise<boolean> {
-  if (!isUuid(id)) return false
-  return updateAppointment(id, { status })
-}
-
-export async function deleteAppointment(
-  id: string | number,
-): Promise<boolean> {
-  if (!isUuid(id)) return false
-  try {
-    const { error } = await supabase.from('appointments').delete().eq('id', id)
-    if (error) throw error
-    return true
-  } catch (error) {
-    logError('deleteAppointment', error)
-    return false
-  }
-}
-
-export function subscribeToAppointments(onChange: () => void) {
-  const channel = supabase
-    .channel('ravoo:appointments')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'appointments' },
-      onChange,
-    )
-    .subscribe()
-
-  return () => {
-    supabase.removeChannel(channel)
-  }
-}
+  })
 
 /* -------------------------------------------------------------------------- */
 /*  Portfolio                                                                 */
@@ -390,155 +267,64 @@ function mapPortfolio(row: any): PortfolioItem {
   }
 }
 
-export async function fetchPortfolio(
-  proId: string = SAMI_PRO_ID,
-): Promise<PortfolioItem[]> {
-  try {
-    const { data, error } = await supabase
-      .from('portfolio_items')
-      .select('*')
-      .eq('pro_id', proId)
-      .order('created_at', { ascending: false })
-    if (error) throw error
-    return (data ?? []).map(mapPortfolio)
-  } catch (error) {
-    logError('fetchPortfolio', error)
-    return []
-  }
-}
+export const fetchPortfolio = (proId: string) =>
+  safe('fetchPortfolio', [] as PortfolioItem[], async () =>
+    (await http<any[]>('GET', `/portfolio?pro_id=${proId}`)).map(mapPortfolio),
+  )
 
 /** Portfolio across every pro, used by the client inspiration feed. */
-export async function fetchAllPortfolio(): Promise<PortfolioItem[]> {
-  try {
-    const { data, error } = await supabase
-      .from('portfolio_items')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(60)
-    if (error) throw error
-    return (data ?? []).map(mapPortfolio)
-  } catch (error) {
-    logError('fetchAllPortfolio', error)
-    return []
-  }
-}
+export const fetchAllPortfolio = () =>
+  safe('fetchAllPortfolio', [] as PortfolioItem[], async () =>
+    (await http<any[]>('GET', '/portfolio?limit=60')).map(mapPortfolio),
+  )
 
-export async function createPortfolioItem(
-  proId: string,
-  item: Omit<PortfolioItem, 'id'>,
-): Promise<PortfolioItem | null> {
-  try {
-    const { data, error } = await supabase
-      .from('portfolio_items')
-      .insert({
-        pro_id: proId,
-        image: item.image,
-        images: item.images,
-        caption: item.caption,
-        album: item.album,
-        service: item.service,
-        price: item.price,
-        views: item.views,
-        saves: item.saves,
-        bookings: item.bookings,
-      })
-      .select()
-      .single()
-    if (error) throw error
-    return data ? mapPortfolio(data) : null
-  } catch (error) {
-    logError('createPortfolioItem', error)
-    return null
-  }
-}
+const portfolioBody = (item: Partial<PortfolioItem>) => ({
+  image: item.image,
+  images: item.images,
+  caption: item.caption,
+  album: item.album,
+  service: item.service,
+  price: item.price,
+})
 
-export async function updatePortfolioItem(
-  id: string,
-  item: Partial<PortfolioItem>,
-): Promise<boolean> {
-  try {
-    const { error } = await supabase
-      .from('portfolio_items')
-      .update({
-        image: item.image,
-        images: item.images,
-        caption: item.caption,
-        album: item.album,
-        service: item.service,
-        price: item.price,
-        views: item.views,
-        saves: item.saves,
-        bookings: item.bookings,
-      })
-      .eq('id', id)
-    if (error) throw error
+export const createPortfolioItem = (item: Omit<PortfolioItem, 'id'>) =>
+  safe('createPortfolioItem', null as PortfolioItem | null, async () =>
+    mapPortfolio(await http('POST', '/portfolio', portfolioBody(item))),
+  )
+
+export const updatePortfolioItem = (id: string, item: Partial<PortfolioItem>) =>
+  safe('updatePortfolioItem', false, async () => {
+    await http('PATCH', `/portfolio/${id}`, portfolioBody(item))
     return true
-  } catch (error) {
-    logError('updatePortfolioItem', error)
-    return false
-  }
-}
+  })
 
-export async function deletePortfolioItem(id: string): Promise<boolean> {
-  try {
-    const { error } = await supabase
-      .from('portfolio_items')
-      .delete()
-      .eq('id', id)
-    if (error) throw error
+export const deletePortfolioItem = (id: string) =>
+  safe('deletePortfolioItem', false, async () => {
+    await http('DELETE', `/portfolio/${id}`)
     return true
-  } catch (error) {
-    logError('deletePortfolioItem', error)
-    return false
-  }
-}
+  })
 
 /* -------------------------------------------------------------------------- */
 /*  Reviews                                                                   */
 /* -------------------------------------------------------------------------- */
 
-export async function fetchReviews(proId?: string): Promise<Review[]> {
-  try {
-    let request = supabase
-      .from('reviews')
-      .select('*')
-      .order('created_at', { ascending: false })
-    if (proId) request = request.eq('pro_id', proId)
-    const { data, error } = await request
-    if (error) throw error
-    return (data ?? []).map((row) => ({
-      ...row,
-      rating: number(row.rating, 5),
-    })) as Review[]
-  } catch (error) {
-    logError('fetchReviews', error)
-    return []
-  }
-}
+const mapReview = (row: any): Review => ({ ...row, rating: number(row.rating, 5) })
+
+export const fetchReviews = (proId?: string) =>
+  safe('fetchReviews', [] as Review[], async () =>
+    (await http<any[]>('GET', proId ? `/reviews?pro_id=${proId}` : '/reviews')).map(mapReview),
+  )
 
 export async function createReview(
   proId: string,
-  review: { client_name: string; rating: number; comment: string },
-): Promise<Review | null> {
+  review: { rating: number; comment: string },
+): Promise<{ review: Review | null; error: string | null }> {
   try {
-    const { data, error } = await supabase
-      .from('reviews')
-      .insert({
-        pro_id: proId,
-        client_name: review.client_name,
-        rating: review.rating,
-        comment: review.comment,
-      })
-      .select('*')
-      .single()
-    if (error) throw error
-    return {
-      ...data,
-      rating: number(data.rating, 5),
-    } as Review
+    const row = await http('POST', '/reviews', { pro_id: proId, ...review })
+    return { review: mapReview(row), error: null }
   } catch (error) {
     logError('createReview', error)
-    return null
+    return { review: null, error: errorText(error, 'Could not submit review') }
   }
 }
 
@@ -546,197 +332,117 @@ export async function createReview(
 /*  Clients                                                                   */
 /* -------------------------------------------------------------------------- */
 
-export async function fetchClients(
-  proId: string = SAMI_PRO_ID,
-): Promise<ClientRecord[]> {
-  try {
-    const { data, error } = await supabase
-      .from('clients')
-      .select('*')
-      .eq('pro_id', proId)
-      .order('name')
-    if (error) throw error
-    return (data ?? []).map((row) => ({
-      ...row,
-      phone: row.phone || '',
-      visits: number(row.visits),
-      spent: number(row.spent),
-    })) as ClientRecord[]
-  } catch (error) {
-    logError('fetchClients', error)
-    return []
-  }
-}
+const mapClient = (row: any): ClientRecord => ({
+  ...row,
+  phone: row.phone || '',
+  visits: number(row.visits),
+  spent: number(row.spent),
+})
 
-export async function upsertClient(
-  proId: string,
-  client: { name: string; phone?: string; email?: string },
-): Promise<ClientRecord | null> {
-  try {
-    const { data, error } = await supabase
-      .from('clients')
-      .upsert(
-        {
-          pro_id: proId,
-          name: client.name,
-          phone: client.phone || '',
-          email: client.email || null,
-        },
-        { onConflict: 'pro_id,name' },
-      )
-      .select()
-      .single()
-    if (error) throw error
-    return data as ClientRecord | null
-  } catch (error) {
-    logError('upsertClient', error)
-    return null
-  }
-}
+export const fetchClients = () =>
+  safe('fetchClients', [] as ClientRecord[], async () =>
+    (await http<any[]>('GET', '/clients')).map(mapClient),
+  )
 
-export async function fetchClientNotes(
-  proId: string = SAMI_PRO_ID,
-): Promise<ClientNote[]> {
-  try {
-    const { data, error } = await supabase
-      .from('pro_client_notes')
-      .select('*')
-      .eq('pro_id', proId)
-    if (error) throw error
-    return (data ?? []) as ClientNote[]
-  } catch (error) {
-    logError('fetchClientNotes', error)
-    return []
-  }
-}
+export const upsertClient = (client: { name: string; phone?: string; email?: string }) =>
+  safe('upsertClient', null as ClientRecord | null, async () =>
+    mapClient(await http('POST', '/clients', client)),
+  )
 
-export async function saveClientNote(
-  proId: string,
-  clientName: string,
-  note: string,
-): Promise<ClientNote | null> {
-  try {
-    const { data: existing, error: findError } = await supabase
-      .from('pro_client_notes')
-      .select('id')
-      .eq('pro_id', proId)
-      .eq('client_name', clientName)
-      .maybeSingle()
-    if (findError) throw findError
+export const fetchClientNotes = () =>
+  safe('fetchClientNotes', [] as ClientNote[], () => http<ClientNote[]>('GET', '/notes'))
 
-    if (existing?.id) {
-      const { data, error } = await supabase
-        .from('pro_client_notes')
-        .update({ note, updated_at: new Date().toISOString() })
-        .eq('id', existing.id)
-        .select()
-        .single()
-      if (error) throw error
-      return data as ClientNote
-    }
-
-    const { data, error } = await supabase
-      .from('pro_client_notes')
-      .insert({ pro_id: proId, client_name: clientName, note })
-      .select()
-      .single()
-    if (error) throw error
-    return data as ClientNote
-  } catch (error) {
-    logError('saveClientNote', error)
-    return null
-  }
-}
+export const saveClientNote = (clientName: string, note: string) =>
+  safe('saveClientNote', null as ClientNote | null, () =>
+    http<ClientNote>('PUT', '/notes', { client_name: clientName, note }),
+  )
 
 /* -------------------------------------------------------------------------- */
 /*  Finances                                                                  */
 /* -------------------------------------------------------------------------- */
 
-export async function fetchExpenses(
-  proId: string = SAMI_PRO_ID,
-): Promise<Expense[]> {
-  try {
-    const { data, error } = await supabase
-      .from('expenses')
-      .select('*')
-      .eq('pro_id', proId)
-      .order('created_at', { ascending: false })
-    if (error) throw error
-    return (data ?? []).map((row) => ({
-      ...row,
-      amount: number(row.amount),
-    })) as Expense[]
-  } catch (error) {
-    logError('fetchExpenses', error)
-    return []
-  }
-}
+const withAmount = <T extends { amount: number }>(row: any): T => ({
+  ...row,
+  amount: number(row.amount),
+})
 
-export async function addExpense(
-  proId: string,
-  label: string,
-  amount: number,
-): Promise<Expense | null> {
-  try {
-    const { data, error } = await supabase
-      .from('expenses')
-      .insert({ pro_id: proId, label, amount })
-      .select()
-      .single()
-    if (error) throw error
-    return data ? ({ ...data, amount: number(data.amount) } as Expense) : null
-  } catch (error) {
-    logError('addExpense', error)
-    return null
-  }
-}
+export const fetchExpenses = () =>
+  safe('fetchExpenses', [] as Expense[], async () =>
+    (await http<any[]>('GET', '/expenses')).map((row) => withAmount<Expense>(row)),
+  )
 
-export async function deleteExpense(id: string): Promise<boolean> {
-  try {
-    const { error } = await supabase.from('expenses').delete().eq('id', id)
-    if (error) throw error
+export const addExpense = (label: string, amount: number) =>
+  safe('addExpense', null as Expense | null, async () =>
+    withAmount<Expense>(await http('POST', '/expenses', { label, amount })),
+  )
+
+export const deleteExpense = (id: string) =>
+  safe('deleteExpense', false, async () => {
+    await http('DELETE', `/expenses/${id}`)
     return true
+  })
+
+export const fetchPayouts = () =>
+  safe('fetchPayouts', [] as Payout[], async () =>
+    (await http<any[]>('GET', '/payouts')).map((row) => withAmount<Payout>(row)),
+  )
+
+export const createPayout = (date: string, amount: number) =>
+  safe('createPayout', null as Payout | null, async () =>
+    withAmount<Payout>(await http('POST', '/payouts', { date, amount })),
+  )
+
+/* -------------------------------------------------------------------------- */
+/*  Favorites                                                                 */
+/* -------------------------------------------------------------------------- */
+
+export const fetchFavorites = () =>
+  safe('fetchFavorites', [] as string[], () => http<string[]>('GET', '/favorites'))
+
+export const setFavorite = (proId: string, on: boolean) =>
+  safe('setFavorite', false, async () => {
+    await http(on ? 'PUT' : 'DELETE', `/favorites/${proId}`)
+    return true
+  })
+
+/* -------------------------------------------------------------------------- */
+/*  Messages                                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** Clients pass `proId`; pros pass `clientName` (their own business is implied). */
+export type ThreadRef = { proId?: string; clientName?: string }
+
+const threadQuery = ({ proId, clientName }: ThreadRef) => {
+  const params = new URLSearchParams()
+  if (proId) params.set('pro_id', proId)
+  if (clientName) params.set('client_name', clientName)
+  return params.toString()
+}
+
+export const fetchMessages = (ref: ThreadRef) =>
+  safe('fetchMessages', [] as Message[], () =>
+    http<Message[]>('GET', `/messages?${threadQuery(ref)}`),
+  )
+
+export async function sendMessage(
+  ref: ThreadRef,
+  text: string,
+): Promise<{ message: Message | null; error: string | null }> {
+  try {
+    const message = await http<Message>('POST', '/messages', {
+      pro_id: ref.proId,
+      client_name: ref.clientName,
+      text,
+    })
+    return { message, error: null }
   } catch (error) {
-    logError('deleteExpense', error)
-    return false
+    logError('sendMessage', error)
+    return { message: null, error: errorText(error, 'Could not send the message') }
   }
 }
 
-export async function fetchPayouts(
-  proId: string = SAMI_PRO_ID,
-): Promise<Payout[]> {
-  try {
-    const { data, error } = await supabase
-      .from('payouts')
-      .select('*')
-      .eq('pro_id', proId)
-      .order('date', { ascending: false })
-    if (error) throw error
-    return (data ?? []).map((row) => ({
-      ...row,
-      amount: number(row.amount),
-    })) as Payout[]
-  } catch (error) {
-    logError('fetchPayouts', error)
-    return []
-  }
-}
-
-export async function createPayout(
-  proId: string,
-  date: string,
-  amount: number,
-): Promise<Payout | null> {
-  try {
-    const { data, error } = await supabase
-      .from('payouts')
-      .insert({ pro_id: proId, date, amount, status: 'Processing' })
-      .select()
-      .single()
-    if (error) throw error
-    return data ? ({ ...data, amount: number(data.amount) } as Payout) : null
-  } catch (error) {
-    logError('createPayout', error)
-    return null
-  }
-}
+/** Latest message of each conversation (pro inbox or client inbox). */
+export const fetchThreads = (scope: 'pro' | 'client') =>
+  safe('fetchThreads', [] as Message[], () =>
+    http<Message[]>('GET', `/messages/threads?scope=${scope}`),
+  )

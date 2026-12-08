@@ -15,9 +15,6 @@ export const photos = {
 
 export const weeklyCapacity = 26
 
-/** Hours rendered in the pro agenda when no schedule is loaded yet. */
-export const agendaHours = ['09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19']
-
 export const statusSteps = ['Pending', 'Confirmed', 'In progress', 'Done'] as const
 
 export const statusFlow: Partial<

@@ -188,5 +188,30 @@ export type AuthUser = {
   id: string
   email: string
   fullName: string
+  phone?: string
   role: Role
+  proId?: string | null
+  /** Client extras saved with the account (addresses, cars, settings). */
+  preferences?: Pick<
+    ClientData,
+    'addresses' | 'payments' | 'garage' | 'notifications' | 'language'
+  > | null
+}
+
+export type Message = {
+  id: string
+  pro_id: string
+  client_name: string
+  sender: 'client' | 'pro'
+  text: string
+  created_at: string
+}
+
+/** A slot already taken on a pro's agenda (no client details). */
+export type BusySlot = {
+  day: string
+  time: string
+  service: string
+  duration_minutes: number
+  status: ApptStatus
 }

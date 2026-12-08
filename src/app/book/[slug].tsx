@@ -3,9 +3,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 
 import { Screen } from '../../components/layout'
+import { MessageSheet } from '../../components/sheets'
 import { Button, Field, Icon, Progress } from '../../components/ui'
 import {
-  fetchAppointments,
+  fetchBusySlots,
   fetchProProfile,
   fetchServices,
   fetchWorkingHours,
@@ -15,7 +16,6 @@ import {
   dayNumber,
   dayShort,
   longDay,
-  to12h,
   toMinutes,
   todayIndex,
   weekDates,
@@ -23,16 +23,17 @@ import {
 } from '../../lib/dates'
 import { useStore } from '../../lib/store'
 import { colors, fonts, shadow, softShadow } from '../../lib/theme'
-import type { Appt, Pro, Service, WorkingHours } from '../../lib/types'
+import type { BusySlot, Pro, Service, WorkingHours } from '../../lib/types'
 
 export default function BookingScreen() {
   const { slug, service: queryService } = useLocalSearchParams<{ slug?: string; service?: string }>()
-  const { services: storeServices, book, showToast, clientData } = useStore()
+  const { book, showToast, clientData, currentUser, authenticated, openLogin, pro: myPro } =
+    useStore()
   const router = useRouter()
   const [pro, setPro] = useState<Pro | null>(null)
-  const [services, setServices] = useState<Service[]>(storeServices)
+  const [services, setServices] = useState<Service[]>([])
   const [hours, setHours] = useState<WorkingHours[]>([])
-  const [booked, setBooked] = useState<Appt[]>([])
+  const [booked, setBooked] = useState<BusySlot[]>([])
   const [step, setStep] = useState(1)
   const [serviceName, setServiceName] = useState(
     queryService ? decodeURIComponent(queryService) : '',
@@ -41,24 +42,25 @@ export default function BookingScreen() {
   const [pickedTime, setPickedTime] = useState('')
   const [note, setNote] = useState('')
   const [loading, setLoading] = useState(false)
+  const [askOpen, setAskOpen] = useState(false)
 
   useEffect(() => {
     let active = true
 
     ;(async () => {
-      const found = await fetchProProfile(slug || 'sami-barber')
+      const found = slug ? await fetchProProfile(slug) : null
       if (!active) return
       setPro(found)
       if (!found) return
-      const [list, schedule, appointments] = await Promise.all([
+      const [list, schedule, busy] = await Promise.all([
         fetchServices(found.id),
         fetchWorkingHours(found.id),
-        fetchAppointments(found.id),
+        fetchBusySlots(found.id),
       ])
       if (!active) return
       setServices(list)
       setHours(schedule)
-      setBooked(appointments)
+      setBooked(busy)
     })()
 
     return () => {
@@ -83,13 +85,14 @@ export default function BookingScreen() {
 
   const dayIndex = weekDays.indexOf(day)
   const dayDate = dayIndex >= 0 ? weekDates[dayIndex] : new Date()
-  const dayOfWeek = ((dayDate.getDay() + 6) % 7) + 1
+  // Working hours use 0 = Sunday … 6 = Saturday, like Date#getDay.
+  const dayOfWeek = dayDate.getDay()
   const dayHours = hours.find((row) => row.day_of_week === dayOfWeek)
   const isToday = dayIndex === todayIndex
   const isPast = dayIndex >= 0 && dayIndex < todayIndex
 
   const slots = useMemo(() => {
-    if (isPast) return []
+    if (isPast || pro?.is_paused) return []
     if (!dayHours || !dayHours.is_enabled) return []
     const open = toMinutes(dayHours.start_time)
     const close = toMinutes(dayHours.end_time)
@@ -107,22 +110,17 @@ export default function BookingScreen() {
         if (appt.day !== day || appt.status === 'Cancelled') return false
         const apptStart = toMinutes(appt.time)
         if (apptStart < 0) return false
-        const service = services.find((item) => item.name === appt.service)
-        const apptEnd = apptStart + (service?.duration_minutes || 30)
+        const apptEnd = apptStart + (appt.duration_minutes || 30)
         return start < apptEnd && apptStart < end
       })
       if (!clash) {
         next.push(
-          to12h(
-            `${String(Math.floor(start / 60)).padStart(2, '0')}:${String(
-              start % 60,
-            ).padStart(2, '0')}`,
-          ),
+          `${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}`,
         )
       }
     }
     return next
-  }, [booked, day, dayHours, isPast, isToday, selected.duration_minutes, services])
+  }, [booked, day, dayHours, isPast, isToday, pro?.is_paused, selected.duration_minutes])
 
   const time = slots.includes(pickedTime) ? pickedTime : slots[0] ?? ''
 
@@ -131,11 +129,20 @@ export default function BookingScreen() {
   const back = () => {
     if (step > 1) setStep(step - 1)
     else if (router.canGoBack()) router.back()
-    else router.replace(`/pro/${slug || 'sami-barber'}` as never)
+    else router.replace((slug ? `/pro/${slug}` : '/search') as never)
   }
 
   const confirm = async () => {
     if (loading || !time) return
+    if (!authenticated) {
+      openLogin(null)
+      showToast('Sign in to confirm your booking')
+      return
+    }
+    if (myPro && pro && myPro.id === pro.id) {
+      showToast('This is your own business. Add bookings from your agenda.')
+      return
+    }
     setLoading(true)
     try {
       await book({
@@ -149,6 +156,9 @@ export default function BookingScreen() {
         serviceId: selected.id,
       })
       router.push('/book/success')
+    } catch {
+      // The store already explained why; refresh the taken slots.
+      if (pro) setBooked(await fetchBusySlots(pro.id))
     } finally {
       setLoading(false)
     }
@@ -185,6 +195,10 @@ export default function BookingScreen() {
             icon="arrow"
             loading={loading}
             onPress={() => {
+              if (step === 1 && services.length === 0) {
+                showToast('No services to book yet')
+                return
+              }
               if (step === 2 && !time) {
                 showToast('Pick a time to continue')
                 return
@@ -233,7 +247,9 @@ export default function BookingScreen() {
         <>
           <Text style={styles.title}>Pick a date & time</Text>
           <Text style={styles.subtitle}>
-            {isPast
+            {pro?.is_paused
+              ? `${proFirstName} is not taking new bookings right now.`
+              : isPast
               ? `${day} has already passed — pick another day.`
               : dayHours?.is_enabled
                 ? `${proFirstName} is open ${dayHours.start_time.slice(0, 5)}–${dayHours.end_time.slice(0, 5)}.`
@@ -289,16 +305,16 @@ export default function BookingScreen() {
           </View>
           {slots.length === 0 ? (
             <Text style={styles.emptySlots}>
-              No slots left on {day}. Try another day or join the waitlist.
+              No slots left on {day}. Try another day or ask {proFirstName} for a time.
             </Text>
           ) : null}
           <View style={styles.notice}>
             <Icon name="clock" size={20} color={colors.violet} />
             <View style={{ flex: 1 }}>
               <Text style={styles.noticeTitle}>Need another time?</Text>
-              <Text style={styles.noticeText}>Join the waitlist and we’ll notify you first.</Text>
+              <Text style={styles.noticeText}>Message {proFirstName} and ask for another slot.</Text>
             </View>
-            <Pressable onPress={() => showToast('You are on the waitlist')}>
+            <Pressable onPress={() => setAskOpen(true)} hitSlop={10}>
               <Icon name="chevron" size={18} color={colors.muted} />
             </Pressable>
           </View>
@@ -308,7 +324,11 @@ export default function BookingScreen() {
       {step === 3 ? (
         <>
           <Text style={styles.title}>Review & confirm</Text>
-          <Text style={styles.subtitle}>You’re almost set, {clientData.name.split(' ')[0]}.</Text>
+          <Text style={styles.subtitle}>
+            {(currentUser?.fullName || clientData.name)
+              ? `You’re almost set, ${(currentUser?.fullName || clientData.name).split(' ')[0]}.`
+              : 'You’re almost set.'}
+          </Text>
           <View style={styles.summary}>
             <View style={styles.summaryPro}>
               <Image
@@ -366,6 +386,17 @@ export default function BookingScreen() {
           </Text>
         </>
       ) : null}
+
+      <MessageSheet
+        visible={askOpen}
+        onClose={() => setAskOpen(false)}
+        recipientName={proName}
+        recipientPhone={pro?.phone || undefined}
+        recipientAvatar={pro?.avatar_url || undefined}
+        subtitle="Ask for another time"
+        initialText={`Hi! Do you have a free slot for ${selected.name} on another day?`}
+        thread={pro ? { proId: pro.id } : undefined}
+      />
     </Screen>
   )
 }

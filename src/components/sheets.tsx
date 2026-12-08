@@ -12,12 +12,13 @@ import {
   View,
 } from 'react-native'
 
-import { signInWithEmail, signInWithGoogle, signUpWithEmail } from '../lib/auth'
-import { agendaHours, statusFlow, statusSteps } from '../lib/demo'
-import { todayIndex, weekDays } from '../lib/dates'
+import { fetchMessages, sendMessage, type ThreadRef } from '../lib/api'
+import { signInWithEmail, signUpWithEmail } from '../lib/auth'
+import { statusFlow, statusSteps } from '../lib/demo'
+import { toMinutes, todayIndex, weekDays } from '../lib/dates'
 import { useStore } from '../lib/store'
 import { colors, fonts, radius, softShadow } from '../lib/theme'
-import type { Appt, ClientData, PortfolioItem, Review, Service } from '../lib/types'
+import type { Appt, ClientData, Message, PortfolioItem, Review, Service } from '../lib/types'
 import {
   Avatar,
   Button,
@@ -65,25 +66,37 @@ export function LoginSheet() {
     setErrorMsg(null)
     setInfoMsg(null)
 
-    if (isSignUp) {
-      const result = await signUpWithEmail(email.trim(), password, fullName.trim(), role)
-      setLoading(false)
-      if (result.error) setErrorMsg(result.error)
-      else if (result.emailConfirmationRequired)
-        setInfoMsg('Verification email sent. Check your inbox to confirm your account.')
-      else if (result.user) completeLogin(result.user)
-    } else {
-      const result = await signInWithEmail(email.trim(), password)
-      setLoading(false)
-      if (result.error) setErrorMsg(result.error)
-      else if (result.user) completeLogin(result.user)
+    const result = isSignUp
+      ? await signUpWithEmail(email.trim(), password, fullName.trim(), role)
+      : await signInWithEmail(email.trim(), password)
+    setLoading(false)
+    if (result.error) {
+      setErrorMsg(result.error)
+      return
+    }
+    if (result.user) {
+      setPassword('')
+      completeLogin(result.user)
+      showToast(isSignUp ? `Welcome to Ravoo, ${result.user.fullName.split(' ')[0]}!` : 'Signed in')
     }
   }
 
-  const google = async () => {
+  /** Signs in to one of the seeded demo accounts (see server/src/seed.js). */
+  const demo = async (account: 'client' | 'pro') => {
+    if (loading) return
+    setLoading(true)
     setErrorMsg(null)
-    const { error } = await signInWithGoogle()
-    if (error) setErrorMsg(error)
+    const result = await signInWithEmail(
+      account === 'pro' ? 'sami@ravoo.tn' : 'leila@ravoo.tn',
+      'ravoo123',
+    )
+    setLoading(false)
+    if (result.error) {
+      setErrorMsg(`${result.error}. Run "npm run seed" in the server folder.`)
+      return
+    }
+    completeLogin(result.user)
+    showToast(account === 'pro' ? 'Signed in as Sami (pro demo)' : 'Signed in as Leila (client demo)')
   }
 
   return (
@@ -191,22 +204,25 @@ export function LoginSheet() {
           <View style={styles.orLine} />
         </View>
 
-        <Button label="Continue with Google" icon="google" variant="soft" wide onPress={google} />
-
-        <Pressable
-          onPress={() => {
-            completeLogin({
-              id: 'demo-user',
-              email: 'leila@example.com',
-              fullName: 'Leila Ben Salem',
-              role,
-            })
-            showToast('Signed in to the demo account')
-          }}
-          style={{ paddingTop: 16 }}
-        >
-          <Text style={styles.demoText}>Explore the demo without an account</Text>
-        </Pressable>
+        <Text style={[styles.demoText, { marginBottom: 10 }]}>Try a demo account</Text>
+        <View style={styles.roleRow}>
+          <Button
+            label="Demo client"
+            variant="soft"
+            small
+            wide
+            style={{ flex: 1 }}
+            onPress={() => demo('client')}
+          />
+          <Button
+            label="Demo pro"
+            variant="soft"
+            small
+            wide
+            style={{ flex: 1 }}
+            onPress={() => demo('pro')}
+          />
+        </View>
         <Pressable onPress={closeLogin} style={{ paddingTop: 12, alignItems: 'center' }}>
           <Text style={styles.maybe}>Maybe later</Text>
         </Pressable>
@@ -461,6 +477,7 @@ export function ApptSheet({
         onClose={() => setMessageOpen(false)}
         recipientName={appt.client}
         subtitle={`${appt.service} · ${appt.day} at ${appt.time}`}
+        thread={{ clientName: appt.client }}
         isPro={true}
       />
     </Sheet>
@@ -484,7 +501,7 @@ export function ProBookingSheet({
   presetClient?: string
   onClose: () => void
 }) {
-  const { services, upsertAppt, clientNotes, showToast } = useStore()
+  const { services, clients, upsertAppt, clientNotes, showToast } = useStore()
   const first = services[0]
   const [client, setClient] = useState('')
   const [service, setService] = useState(first?.name ?? '')
@@ -515,22 +532,36 @@ export function ProBookingSheet({
       showToast('Add a client name first')
       return
     }
+    if (!isBlock && !service) {
+      showToast('Publish a service first (Profile → Services & prices)')
+      return
+    }
+    const minutes = toMinutes(time)
+    if (minutes < 0 || minutes >= 24 * 60) {
+      showToast('Enter the time like 14:30')
+      return
+    }
+    const clean = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
     upsertAppt({
-      id: initial?.id ?? Date.now(),
+      id: initial?.id ?? `new-${Date.now()}`,
+      pro_id: initial?.pro_id,
       client: isBlock ? 'Blocked' : client.trim(),
       service: isBlock ? service || 'Personal time' : service,
       day,
-      time,
+      time: clean,
       price: isBlock ? 0 : Number(price) || 0,
-      status: 'Confirmed',
+      // Editing keeps the current status; new entries go straight in as confirmed.
+      status: initial?.status ?? 'Confirmed',
       kind: isBlock ? 'block' : undefined,
       note: note.trim() || undefined,
     })
-    showToast(isBlock ? 'Time blocked' : 'Booking saved to agenda')
+    showToast(isBlock ? 'Time blocked' : initial ? 'Appointment updated' : 'Booking saved to agenda')
     onClose()
   }
 
-  const clientSuggestions = Object.keys(clientNotes)
+  const clientSuggestions = Array.from(
+    new Set([...clients.map((item) => item.name), ...Object.keys(clientNotes)]),
+  ).slice(0, 20)
 
   return (
     <Sheet visible={visible} onClose={onClose} maxHeight="90%">
@@ -796,19 +827,13 @@ export function ClientSettingsSheet({
                 <Text style={styles.savedMeta}>Expires {payment.expiry}</Text>
               </View>
             ))}
-            {draft.payments.length === 0 ? (
-              <Text style={styles.savedMeta}>No saved cards yet.</Text>
-            ) : null}
-            <Button
-              label="Add payment method"
-              icon="plus"
-              variant="soft"
-              onPress={() =>
-                patch({
-                  payments: [...draft.payments, { brand: 'Visa', last4: '0000', expiry: '12/29' }],
-                })
-              }
-            />
+            <View style={styles.savedItem}>
+              <Text style={styles.savedTitle}>Pay at the salon</Text>
+              <Text style={styles.savedMeta}>
+                Ravoo doesn’t take payments in the app yet. You pay your professional
+                directly, in cash or by card, after your appointment.
+              </Text>
+            </View>
           </View>
         ) : null}
 
@@ -1119,46 +1144,6 @@ export function PortfolioEditorSheet({
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Pro: quick availability editor for a service                              */
-/* -------------------------------------------------------------------------- */
-
-export function QuickHoursSheet({
-  visible,
-  onClose,
-}: {
-  visible: boolean
-  onClose: () => void
-}) {
-  const { showToast } = useStore()
-  const [open, setOpen] = useState(true)
-  return (
-    <Sheet visible={visible} onClose={onClose} maxHeight="60%">
-      <Text style={styles.sheetTitle}>Working hours</Text>
-      <Text style={styles.sheetSub}>Set the hours clients can book on your agenda.</Text>
-      <View style={{ gap: 8 }}>
-        <Toggle label="Accept online bookings" description="Clients can book instantly." value={open} onChange={setOpen} />
-      </View>
-      <View style={styles.hoursGrid}>
-        {agendaHours.map((hour) => (
-          <View key={hour} style={styles.hourChip}>
-            <Text style={styles.hourText}>{hour}:00</Text>
-          </View>
-        ))}
-      </View>
-      <Button
-        label="Save hours"
-        wide
-        style={{ marginTop: 14 }}
-        onPress={() => {
-          showToast('Working hours saved')
-          onClose()
-        }}
-      />
-    </Sheet>
-  )
-}
-
-/* -------------------------------------------------------------------------- */
 /*  Message Sheet (Contact client or pro)                                     */
 /* -------------------------------------------------------------------------- */
 
@@ -1171,6 +1156,7 @@ export function MessageSheet({
   subtitle,
   isPro = false,
   initialText = '',
+  thread,
 }: {
   visible: boolean
   onClose: () => void
@@ -1180,14 +1166,40 @@ export function MessageSheet({
   subtitle?: string
   isPro?: boolean
   initialText?: string
+  /** Which conversation to load: clients pass the pro id, pros the client name. */
+  thread?: ThreadRef
 }) {
-  const { showToast } = useStore()
+  const { showToast, authenticated, openLogin } = useStore()
   const [text, setText] = useState(initialText)
+  const [history, setHistory] = useState<Message[]>([])
+  const [sending, setSending] = useState(false)
+  const threadKey = thread ? `${thread.proId ?? ''}|${thread.clientName ?? ''}` : ''
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (visible) setText(initialText)
   }, [visible, initialText])
+
+  // Load the conversation and keep it fresh while the sheet is open.
+  useEffect(() => {
+    if (!visible || !thread || !authenticated) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setHistory([])
+      return
+    }
+    let active = true
+    const load = () =>
+      fetchMessages(thread).then((rows) => {
+        if (active) setHistory(rows)
+      })
+    void load()
+    const timer = setInterval(load, 8000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, threadKey, authenticated])
 
   const chips = isPro
     ? [
@@ -1239,15 +1251,34 @@ export function MessageSheet({
     })
   }
 
-  const handleSendInApp = () => {
-    if (!text.trim()) {
-      showToast('Type a message first')
+  const handleSendInApp = async () => {
+    if (!text.trim() || sending) {
+      if (!text.trim()) showToast('Type a message first')
       return
     }
-    showToast(`Message sent to ${recipientName}`)
+    if (!authenticated) {
+      onClose()
+      openLogin(null)
+      showToast('Sign in to send messages')
+      return
+    }
+    if (!thread) {
+      showToast('Messaging is not available here')
+      return
+    }
+    setSending(true)
+    const { message, error } = await sendMessage(thread, text.trim())
+    setSending(false)
+    if (!message) {
+      showToast(error || 'Could not send the message')
+      return
+    }
+    setHistory((prev) => [...prev, message])
     setText('')
-    onClose()
+    showToast(`Message sent to ${recipientName.split(' ')[0]}`)
   }
+
+  const mySide = isPro ? 'pro' : 'client'
 
   return (
     <Sheet visible={visible} onClose={onClose} maxHeight="86%">
@@ -1288,6 +1319,31 @@ export function MessageSheet({
           </View>
         ) : null}
 
+        {history.length > 0 ? (
+          <View style={styles.msgHistory}>
+            {history.slice(-30).map((message) => {
+              const mine = message.sender === mySide
+              return (
+                <View
+                  key={message.id}
+                  style={[styles.msgBubble, mine ? styles.msgBubbleMine : styles.msgBubbleTheirs]}
+                >
+                  <Text style={[styles.msgBubbleText, mine && { color: colors.white }]}>
+                    {message.text}
+                  </Text>
+                  <Text style={[styles.msgBubbleTime, mine && { color: 'rgba(255,255,255,0.75)' }]}>
+                    {new Date(message.created_at).toLocaleString([], {
+                      weekday: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </Text>
+                </View>
+              )
+            })}
+          </View>
+        ) : null}
+
         <Text style={styles.label}>QUICK TEMPLATES</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
           <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -1318,7 +1374,13 @@ export function MessageSheet({
 
         <View style={styles.sheetActions}>
           <Button label="Cancel" variant="soft" small style={{ flex: 1 }} onPress={onClose} />
-          <Button label="Send message" small style={{ flex: 1.5 }} onPress={handleSendInApp} />
+          <Button
+            label="Send message"
+            small
+            loading={sending}
+            style={{ flex: 1.5 }}
+            onPress={handleSendInApp}
+          />
         </View>
       </ScrollView>
     </Sheet>
@@ -1346,22 +1408,26 @@ export function ReviewSheet({
   serviceName?: string
   onSubmitted?: (review: Review) => void
 }) {
-  const { addReview, clientData, currentUser, showToast } = useStore()
+  const { addReview, authenticated, openLogin, showToast } = useStore()
   const [rating, setRating] = useState(5)
   const [comment, setComment] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  const clientName = clientData.name || currentUser?.fullName || 'Client'
   const labels = ['', 'Poor', 'Fair', 'Good', 'Very good', 'Excellent! 🌟']
 
   const handleSubmit = async () => {
+    if (!authenticated) {
+      onClose()
+      openLogin(null)
+      showToast('Sign in to leave a review')
+      return
+    }
     if (!comment.trim()) {
       showToast('Please add a comment about your visit')
       return
     }
     setSubmitting(true)
     const created = await addReview(proId, {
-      client_name: clientName,
       rating,
       comment: comment.trim(),
     })
@@ -1548,9 +1614,6 @@ const styles = StyleSheet.create({
   performanceItem: { flex: 1, alignItems: 'center', borderRightWidth: 1, borderRightColor: colors.line },
   performanceValue: { fontFamily: fonts.extrabold, fontSize: 13, color: colors.ink },
   performanceLabel: { fontFamily: fonts.bold, fontSize: 7, color: colors.muted, marginTop: 3 },
-  hoursGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 14 },
-  hourChip: { backgroundColor: colors.white, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, ...softShadow },
-  hourText: { fontFamily: fonts.bold, fontSize: 9, color: colors.ink },
   msgHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
   msgAvatar: { width: 46, height: 46, borderRadius: 16 },
   msgRecipient: { fontFamily: fonts.extrabold, fontSize: 16, color: colors.ink },
@@ -1579,6 +1642,12 @@ const styles = StyleSheet.create({
   msgChipActive: { backgroundColor: colors.ink, borderColor: colors.ink },
   msgChipText: { fontFamily: fonts.medium, fontSize: 10, color: colors.ink },
   msgChipTextActive: { color: colors.white },
+  msgHistory: { gap: 6, marginBottom: 14 },
+  msgBubble: { maxWidth: '82%', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8 },
+  msgBubbleMine: { alignSelf: 'flex-end', backgroundColor: colors.violet, borderBottomRightRadius: 4 },
+  msgBubbleTheirs: { alignSelf: 'flex-start', backgroundColor: colors.violetSoft, borderBottomLeftRadius: 4 },
+  msgBubbleText: { fontFamily: fonts.medium, fontSize: 12, color: colors.ink },
+  msgBubbleTime: { fontFamily: fonts.regular, fontSize: 9, color: colors.muted, marginTop: 3 },
   reviewStarsWrap: { alignItems: 'center', backgroundColor: colors.white, borderRadius: radius.lg, paddingVertical: 14, ...softShadow },
   reviewScoreLabel: { fontFamily: fonts.bold, fontSize: 12, color: colors.ink, marginTop: 4 },
 })

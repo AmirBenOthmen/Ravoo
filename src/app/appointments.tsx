@@ -5,8 +5,7 @@ import { Linking, StyleSheet, Text, View } from 'react-native'
 import { Screen } from '../components/layout'
 import { MessageSheet, ReviewSheet } from '../components/sheets'
 import { Button, EmptyState, Icon, IconButton, StatusBadge } from '../components/ui'
-import { SAMI_PRO_ID } from '../lib/api'
-import { weekdayName } from '../lib/dates'
+import { toMinutes, weekDays, weekdayName } from '../lib/dates'
 import { useStore } from '../lib/store'
 import { colors, fonts, radius, softShadow } from '../lib/theme'
 import type { Appt } from '../lib/types'
@@ -26,6 +25,7 @@ export default function AppointmentsScreen() {
   const router = useRouter()
   const [tab, setTab] = useState<Tab>('Upcoming')
   const [messageTarget, setMessageTarget] = useState<{
+    proId?: string
     proName: string
     proPhone?: string
     proAvatar?: string
@@ -47,24 +47,22 @@ export default function AppointmentsScreen() {
 
   const clientName = clientData.name || currentUser?.fullName || 'Guest'
 
-  const proFor = (proId?: string) =>
-    pros.find((pro) => pro.id === proId) ?? pros[0]
+  const proFor = (proId?: string) => pros.find((pro) => pro.id === proId)
   const proName = (proId?: string) => {
     const pro = proFor(proId)
     return pro?.owner_name || pro?.business_name || 'your pro'
   }
 
-  const mine = useMemo(() => {
-    const explicit = appts.filter(
-      (appt) => appt.kind !== 'block' && appt.client === clientName,
-    )
-    if (explicit.length > 0) return explicit
-    return appts.filter((appt) => appt.kind !== 'block')
-  }, [appts, clientName])
+  // The store only holds bookings made by the signed-in client.
+  const mine = useMemo(() => appts.filter((appt) => appt.kind !== 'block'), [appts])
 
+  const dayRank = (day: string) => {
+    const index = weekDays.indexOf(day)
+    return index >= 0 ? index : 99
+  }
   const filtered = mine
     .filter((appt) => TAB_STATUS[tab].includes(appt.status))
-    .sort((a, b) => a.time.localeCompare(b.time))
+    .sort((a, b) => dayRank(a.day) - dayRank(b.day) || toMinutes(a.time) - toMinutes(b.time))
 
   return (
     <Screen
@@ -145,7 +143,11 @@ export default function AppointmentsScreen() {
                     small
                     onPress={() => {
                       const pro = proFor(appt.pro_id)
-                      const addr = pro?.address || pro?.city || '14 Avenue Habib Bourguiba, Tunis'
+                      const addr = pro?.address || pro?.city
+                      if (!addr) {
+                        showToast('Address not available')
+                        return
+                      }
                       Linking.openURL(
                         `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr)}`,
                       ).catch(() => showToast(addr))
@@ -158,6 +160,7 @@ export default function AppointmentsScreen() {
                     onPress={() => {
                       const pro = proFor(appt.pro_id)
                       setMessageTarget({
+                        proId: appt.pro_id,
                         proName: proName(appt.pro_id),
                         proPhone: pro?.phone || '',
                         proAvatar: pro?.avatar_url || '',
@@ -186,7 +189,7 @@ export default function AppointmentsScreen() {
                       onPress={() => {
                         const pro = proFor(appt.pro_id)
                         setReviewTarget({
-                          proId: appt.pro_id || SAMI_PRO_ID,
+                          proId: appt.pro_id || '',
                           proName: proName(appt.pro_id),
                           proAvatar: pro?.avatar_url || '',
                           serviceName: appt.service,
@@ -220,6 +223,7 @@ export default function AppointmentsScreen() {
               const target = filtered[0]
               const pro = proFor(target?.pro_id)
               setMessageTarget({
+                proId: target?.pro_id,
                 proName: proName(target?.pro_id),
                 proPhone: pro?.phone || '',
                 proAvatar: pro?.avatar_url || '',
@@ -247,13 +251,14 @@ export default function AppointmentsScreen() {
         recipientAvatar={messageTarget?.proAvatar}
         subtitle={messageTarget?.subtitle}
         initialText={messageTarget?.initialText}
+        thread={messageTarget?.proId ? { proId: messageTarget.proId } : undefined}
         isPro={false}
       />
 
       <ReviewSheet
         visible={reviewTarget !== null}
         onClose={() => setReviewTarget(null)}
-        proId={reviewTarget?.proId || SAMI_PRO_ID}
+        proId={reviewTarget?.proId || ''}
         proName={reviewTarget?.proName || ''}
         proAvatar={reviewTarget?.proAvatar}
         serviceName={reviewTarget?.serviceName}

@@ -1,15 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 /**
- * Only client-side preferences live on the device. Every business entity
- * (services, appointments, portfolio, clients, notes, expenses, payouts,
- * working hours and the pro profile) is read from Supabase.
+ * Only device preferences live here (onboarding flag, last mode, an offline
+ * copy of the client profile). Every business entity is read from the Ravoo
+ * API, which stores it in MongoDB. The login token is kept by lib/http.ts.
  */
 export const KEYS = {
   onboarded: 'ravoo-onboarded',
-  session: 'ravoo-demo-session',
   role: 'ravoo-demo-role',
-  pro: 'ravoo-pro',
   clientProfile: 'ravoo-client-profile',
 } as const
 

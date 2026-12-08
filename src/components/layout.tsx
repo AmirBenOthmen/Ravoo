@@ -142,8 +142,8 @@ function Sidebar({
 
   const userName =
     role === 'pro'
-      ? (identity.name || pro?.owner_name || pro?.business_name || 'Skander')
-      : (currentUser?.fullName || clientData.name || 'Skander')
+      ? identity.name || pro?.owner_name || pro?.business_name || 'Professional'
+      : currentUser?.fullName || clientData.name || 'Guest'
 
   const userAvatar =
     role === 'pro'
@@ -258,7 +258,7 @@ export function Screen({
   bottomInset?: number
   style?: StyleProp<ViewStyle>
 }) {
-  const { role, go, requestAuth, toast } = useStore()
+  const { role, go, requestAuth, toast, ready, hasPro, authenticated, openLogin } = useStore()
   const router = useRouter()
   const insets = useSafeAreaInsets()
   const { width } = useWindowDimensions()
@@ -275,6 +275,38 @@ export function Screen({
     } else {
       go(screen)
     }
+  }
+
+  // The pro workspace needs a signed-in user with a business profile.
+  const gated = nav === 'pro' && ready && !hasPro
+  if (gated) {
+    children = (
+      <View style={styles.gate}>
+        <Text style={styles.gateTitle}>
+          {authenticated ? 'Set up your business' : 'Sign in to your pro account'}
+        </Text>
+        <Text style={styles.gateText}>
+          {authenticated
+            ? 'Create your pro profile to manage your agenda, clients and earnings.'
+            : 'Your agenda, clients and earnings are waiting for you.'}
+        </Text>
+        <Button
+          label={authenticated ? 'Create my pro profile' : 'Sign in'}
+          wide
+          style={{ marginTop: 16 }}
+          onPress={() =>
+            authenticated ? router.push('/pro/setup' as never) : openLogin('dashboard')
+          }
+        />
+        <Button
+          label="Back to client app"
+          variant="ghost"
+          wide
+          style={{ marginTop: 8 }}
+          onPress={() => router.replace('/home' as never)}
+        />
+      </View>
+    )
   }
 
   const mainContent = (
@@ -357,6 +389,22 @@ export const layoutStyles = StyleSheet.create({
 })
 
 const styles = StyleSheet.create({
+  gate: {
+    backgroundColor: colors.white,
+    borderRadius: radius.lg,
+    padding: 22,
+    marginTop: 30,
+    alignItems: 'center',
+    ...softShadow,
+  },
+  gateTitle: { fontFamily: fonts.extrabold, fontSize: 18, color: colors.ink, textAlign: 'center' },
+  gateText: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    color: colors.muted,
+    textAlign: 'center',
+    marginTop: 8,
+  },
   root: {
     flex: 1,
     backgroundColor: colors.canvas,

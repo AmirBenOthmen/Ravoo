@@ -37,17 +37,17 @@ export default function AccountScreen() {
     {
       icon: 'home',
       title: 'Saved addresses',
-      text: `${clientData.addresses.length} saved · ${clientData.addresses
-        .map((item) => item.label)
-        .join(', ')}`,
+      text: clientData.addresses.length
+        ? `${clientData.addresses.length} saved · ${clientData.addresses
+            .map((item) => item.label)
+            .join(', ')}`
+        : 'Add a home or work address',
       tab: 'Places',
     },
     {
       icon: 'card',
-      title: 'Payment methods',
-      text: clientData.payments.length
-        ? `${clientData.payments[0].brand} ····${clientData.payments[0].last4}`
-        : 'Add a payment method',
+      title: 'Payment',
+      text: 'Pay at the salon after your visit',
       tab: 'Payment',
     },
     {
@@ -96,7 +96,7 @@ export default function AccountScreen() {
           {authenticated ? (
             <View style={styles.connected}>
               <View style={styles.connectedDot} />
-              <Text style={styles.connectedText}>Connected with Supabase</Text>
+              <Text style={styles.connectedText}>Signed in</Text>
             </View>
           ) : null}
         </View>
@@ -119,7 +119,13 @@ export default function AccountScreen() {
             label={hasPro ? 'Switch to Pro app' : 'Create my pro profile'}
             icon="arrow"
             style={{ marginTop: 12 }}
-            onPress={() => (hasPro ? switchRole('pro') : go('proOnboarding'))}
+            onPress={() =>
+              hasPro
+                ? switchRole('pro')
+                : authenticated
+                  ? go('proOnboarding')
+                  : openLogin('proOnboarding')
+            }
           />
         </View>
       ) : null}

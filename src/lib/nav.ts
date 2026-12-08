@@ -1,13 +1,12 @@
 import type { Screen } from './types'
 
-export const PRO_SLUG = 'sami-barber'
-
+/** `pro` and `booking` are per-professional; the store swaps in the right slug. */
 export const ROUTES: Record<Screen, string> = {
   home: '/home',
   search: '/search',
   inspiration: '/inspiration',
-  pro: `/pro/${PRO_SLUG}`,
-  booking: `/book/${PRO_SLUG}`,
+  pro: '/search',
+  booking: '/search',
   success: '/book/success',
   appointments: '/appointments',
   account: '/account',
@@ -25,7 +24,7 @@ export const TITLES: Record<Screen, string> = {
   home: 'Ravoo — Book beauty & grooming',
   search: 'Search — Ravoo',
   inspiration: 'Inspiration — Ravoo',
-  pro: 'Sami Barber Studio — Ravoo',
+  pro: 'Professional — Ravoo',
   booking: 'Book — Ravoo',
   success: 'Booking confirmed — Ravoo',
   appointments: 'My bookings — Ravoo',

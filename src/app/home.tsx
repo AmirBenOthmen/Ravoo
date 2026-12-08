@@ -19,10 +19,9 @@ import { colors, fonts, radius, softShadow } from '../lib/theme'
 const CATEGORIES = ['All', 'Barber', 'Onglerie', 'Mechanic', 'Spa']
 
 export default function HomeScreen() {
-  const { go, clientData, currentUser, pros, services, showToast } = useStore()
+  const { go, clientData, currentUser, pros, appts, role, favorites, toggleFavorite } = useStore()
   const router = useRouter()
   const [category, setCategory] = useState('All')
-  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set())
   const firstName = (clientData.name || currentUser?.fullName || 'there').split(' ')[0]
 
   const cards = pros
@@ -50,10 +49,21 @@ export default function HomeScreen() {
     image: pro.avatar_url || pro.cover_url || photos.portrait,
   }))
 
-  const signature = services[0]
-  const signaturePro = pros.find((pro) => pro.id === signature?.pro_id) ?? pros[0]
+  // "Book again" = the client's most recent booking, if any.
+  const lastBooking =
+    role === 'client'
+      ? appts.find((appt) => appt.kind !== 'block' && appt.status !== 'Cancelled')
+      : undefined
+  const signature = lastBooking
+    ? { name: lastBooking.service, price: lastBooking.price, pro_id: lastBooking.pro_id }
+    : undefined
+  const signaturePro = signature ? pros.find((pro) => pro.id === signature.pro_id) : undefined
   const signatureProName =
     signaturePro?.owner_name || signaturePro?.business_name || 'your pro'
+  const rebook = () =>
+    signaturePro
+      ? router.push(`/book/${signaturePro.slug}?service=${encodeURIComponent(signature?.name ?? '')}` as never)
+      : go('search')
 
   return (
     <Screen current="home" nav="client" topBar={false} contentStyle={{ padding: 18, paddingTop: 24 }}>
@@ -115,12 +125,12 @@ export default function HomeScreen() {
 
       <Pressable
         style={styles.rebook}
-        onPress={() => router.push(`/book/${signaturePro?.slug || 'sami-barber'}`)}
+        onPress={rebook}
       >
         <Image source={{ uri: photos.cut }} style={styles.rebookImage} />
         <View style={styles.rebookOverlay} />
         <View style={{ flex: 1, zIndex: 2 }}>
-          <Text style={styles.rebookEyebrow}>YOUR USUAL</Text>
+          <Text style={styles.rebookEyebrow}>{signature ? 'BOOK AGAIN' : 'YOUR NEXT VISIT'}</Text>
           <Text style={styles.rebookTitle}>
             {signature
               ? `${signature.name} with ${signatureProName.split(' ')[0]}`
@@ -128,15 +138,15 @@ export default function HomeScreen() {
           </Text>
           <Text style={styles.rebookMeta}>
             {signature
-              ? `${signature.duration} · ${signature.price} DT`
+              ? `${signature.price} DT · ${signaturePro?.city || ''}`
               : 'Pick a service and a time that suits you'}
           </Text>
         </View>
         <Pressable
           style={styles.rebookBtn}
-          onPress={() => router.push(`/book/${signaturePro?.slug || 'sami-barber'}`)}
+          onPress={rebook}
         >
-          <Text style={styles.rebookBtnText}>Pick a time</Text>
+          <Text style={styles.rebookBtnText}>{signature ? 'Pick a time' : 'Explore'}</Text>
           <Icon name="arrow" size={15} color={colors.ink} />
         </Pressable>
       </Pressable>
@@ -186,23 +196,13 @@ export default function HomeScreen() {
                   style={styles.heart}
                   onPress={(e) => {
                     e.stopPropagation()
-                    setFavoriteIds((prev) => {
-                      const next = new Set(prev)
-                      if (next.has(card.id)) {
-                        next.delete(card.id)
-                        showToast('Removed from favorites')
-                      } else {
-                        next.add(card.id)
-                        showToast(`Added ${card.name} to favorites`)
-                      }
-                      return next
-                    })
+                    toggleFavorite(card.id, card.name)
                   }}
                 >
                   <Icon
                     name="heart"
                     size={17}
-                    color={favoriteIds.has(card.id) ? colors.coral : colors.ink}
+                    color={favorites.has(card.id) ? colors.coral : colors.ink}
                   />
                 </Pressable>
               </View>

@@ -15,14 +15,13 @@ const TABS = ['Portfolio', 'Services', 'Reviews', 'About']
 
 export default function ProProfileScreen() {
   const { slug } = useLocalSearchParams<{ slug?: string }>()
-  const { go, showToast } = useStore()
+  const { go, showToast, favorites, toggleFavorite, pro: myPro } = useStore()
   const router = useRouter()
   const [tab, setTab] = useState('Portfolio')
   const [locationOpen, setLocationOpen] = useState(false)
   const [messageOpen, setMessageOpen] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
-  const [isFollowing, setIsFollowing] = useState(false)
-  const [isFavorite, setIsFavorite] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [pro, setPro] = useState<Pro | null>(null)
   const [services, setServices] = useState<Service[]>([])
   const [portfolio, setPortfolio] = useState<PortfolioItem[]>([])
@@ -32,9 +31,10 @@ export default function ProProfileScreen() {
     let active = true
 
     ;(async () => {
-      const found = await fetchProProfile(slug || 'sami-barber')
+      const found = slug ? await fetchProProfile(slug) : null
       if (!active) return
       setPro(found)
+      setLoading(false)
       if (!found) return
       const [nextServices, nextPortfolio, nextReviews] = await Promise.all([
         fetchServices(found.id),
@@ -53,6 +53,8 @@ export default function ProProfileScreen() {
   }, [slug])
 
   const minPrice = services.length ? Math.min(...services.map((item) => item.price)) : 0
+  const isFavorite = pro ? favorites.has(pro.id) : false
+  const isOwnPage = Boolean(pro && myPro?.id === pro.id)
   const rating = pro?.rating ?? 0
   const reviewCount = pro?.review_count ?? reviews.length
   const cover = pro?.cover_url || photos.hero
@@ -61,6 +63,16 @@ export default function ProProfileScreen() {
     if (reviews.length === 0) return rating
     return reviews.reduce((sum, item) => sum + item.rating, 0) / reviews.length
   }, [rating, reviews])
+
+  if (!pro && loading) {
+    return (
+      <Screen nav={false} topBar={false} bottomInset={20}>
+        <View style={styles.emptyPage}>
+          <Text style={styles.emptyText}>Loading…</Text>
+        </View>
+      </Screen>
+    )
+  }
 
   if (!pro) {
     return (
@@ -89,12 +101,22 @@ export default function ProProfileScreen() {
             <Text style={styles.footerLabel}>From</Text>
             <Text style={styles.footerPrice}>{minPrice} DT</Text>
           </View>
-          <Button
-            label="Book now"
-            icon="arrow"
-            style={{ minWidth: 200 }}
-            onPress={() => router.push(`/book/${pro.slug}`)}
-          />
+          {isOwnPage ? (
+            <Button
+              label="Manage my page"
+              icon="arrow"
+              style={{ minWidth: 200 }}
+              onPress={() => go('proProfile')}
+            />
+          ) : (
+            <Button
+              label={pro.is_paused ? 'Bookings paused' : 'Book now'}
+              icon="arrow"
+              disabled={pro.is_paused}
+              style={{ minWidth: 200 }}
+              onPress={() => router.push(`/book/${pro.slug}`)}
+            />
+          )}
         </View>
       }
     >
@@ -108,11 +130,7 @@ export default function ProProfileScreen() {
         </Pressable>
         <Pressable
           style={[styles.floating, { right: 18 }]}
-          onPress={() => {
-            const next = !isFavorite
-            setIsFavorite(next)
-            showToast(next ? 'Added to favorites' : 'Removed from favorites')
-          }}
+          onPress={() => toggleFavorite(pro.id, pro.business_name)}
         >
           <Icon name="heart" size={22} color={isFavorite ? colors.coral : colors.ink} />
         </Pressable>
@@ -133,14 +151,10 @@ export default function ProProfileScreen() {
             </Text>
           </View>
           <Button
-            label={isFollowing ? 'Following ✓' : 'Follow'}
-            variant={isFollowing ? 'primary' : 'soft'}
+            label={isFavorite ? 'Saved ✓' : 'Save'}
+            variant={isFavorite ? 'primary' : 'soft'}
             small
-            onPress={() => {
-              const next = !isFollowing
-              setIsFollowing(next)
-              showToast(next ? `Following @${pro.slug}` : `Unfollowed @${pro.slug}`)
-            }}
+            onPress={() => toggleFavorite(pro.id, pro.business_name)}
           />
         </View>
 
@@ -160,8 +174,12 @@ export default function ProProfileScreen() {
             small
             style={{ flex: 1 }}
             onPress={() => {
-              const phone = pro.phone || '+21698123456'
-              void Linking.openURL(`tel:${phone}`)
+              const phone = (pro.phone || '').replace(/[^0-9+]/g, '')
+              if (!phone) {
+                showToast('No phone number on file')
+                return
+              }
+              Linking.openURL(`tel:${phone}`).catch(() => showToast(pro.phone || ''))
             }}
           />
         </View>
@@ -296,12 +314,14 @@ export default function ProProfileScreen() {
                 <Text style={styles.bigScore}>{average.toFixed(1)}</Text>
                 <Stars score={average.toFixed(1)} />
               </View>
-              <Button
-                label="Write a review"
-                variant="soft"
-                small
-                onPress={() => setReviewOpen(true)}
-              />
+              {isOwnPage ? null : (
+                <Button
+                  label="Write a review"
+                  variant="soft"
+                  small
+                  onPress={() => setReviewOpen(true)}
+                />
+              )}
             </View>
             <Text style={styles.reviewTitle}>
               {reviews.length > 0 ? `Based on ${reviews.length} reviews` : 'No reviews yet'}
@@ -321,7 +341,6 @@ export default function ProProfileScreen() {
             <Text style={styles.aboutTitle}>{pro.bio || pro.business_name}</Text>
             <Text style={styles.aboutText}>
               {pro.address || pro.city}
-              {pro.city ? `, ${pro.city}` : ''}
             </Text>
             <Text style={styles.aboutText}>{pro.profession}</Text>
             <View style={styles.aboutMap}>
@@ -338,6 +357,7 @@ export default function ProProfileScreen() {
         recipientName={pro.owner_name || pro.business_name}
         recipientPhone={pro.phone || undefined}
         recipientAvatar={avatar}
+        thread={{ proId: pro.id }}
         isPro={false}
       />
 

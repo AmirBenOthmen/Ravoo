@@ -34,11 +34,11 @@ export default function InspirationScreen() {
       return {
         ...item,
         proName: pro?.owner_name || pro?.business_name || 'Ravoo pro',
-        proSlug: pro?.slug || 'sami-barber',
+        proSlug: pro?.slug,
         profession: pro?.profession || 'Barber',
       }
     })
-    .filter((item) => filter === 'For you' || item.profession === filter)
+    .filter((item) => item.proSlug && (filter === 'For you' || item.profession === filter))
 
   return (
     <Screen current="inspiration" nav="client" title="Inspiration" contentStyle={{ paddingHorizontal: 18 }}>

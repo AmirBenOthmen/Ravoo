@@ -14,10 +14,9 @@ import type { Identity } from '../../lib/types'
 const SETTINGS: { title: string; icon: IconName }[] = [
   { title: 'Shop info & photos', icon: 'home' },
   { title: 'Services & prices', icon: 'scissors' },
+  { title: 'Working hours', icon: 'clock' },
   { title: 'Payouts', icon: 'card' },
-  { title: 'Team', icon: 'users' },
-  { title: 'Booking notifications', icon: 'bell' },
-  { title: 'Language', icon: 'globe' },
+  { title: 'Public page', icon: 'globe' },
   { title: 'Help & support', icon: 'help' },
 ]
 
@@ -32,11 +31,9 @@ export default function ProProfileScreen() {
     appts,
     pro,
     clients,
-    clientData,
   } = useStore()
   const [editOpen, setEditOpen] = useState(false)
   const [draft, setDraft] = useState<Identity>(identity)
-  const [section, setSection] = useState<string | null>(null)
   const [pricing, setPricing] = useState(false)
   const [help, setHelp] = useState(false)
 
@@ -166,20 +163,19 @@ export default function ProProfileScreen() {
           <Pressable
             key={row.title}
             onPress={() => {
-              if (row.title === 'Services & prices') setPricing(true)
+              if (row.title === 'Shop info & photos') openEdit()
+              else if (row.title === 'Services & prices') setPricing(true)
+              else if (row.title === 'Working hours') go('availability')
+              else if (row.title === 'Payouts') go('finances')
+              else if (row.title === 'Public page') go('pro')
               else if (row.title === 'Help & support') setHelp(true)
-              else setSection(row.title)
             }}
             style={[styles.row, index > 0 && styles.rowBorder]}
           >
             <View style={styles.rowIcon}>
               <Icon name={row.icon} size={18} color={colors.violet} />
             </View>
-            <Text style={[styles.rowTitle, { flex: 1 }]}>
-              {row.title === 'Language'
-                ? `Language · ${clientData.language}`
-                : row.title}
-            </Text>
+            <Text style={[styles.rowTitle, { flex: 1 }]}>{row.title}</Text>
             <Icon name="chevron" size={15} color={colors.navInactive} />
           </Pressable>
         ))}
@@ -243,31 +239,6 @@ export default function ProProfileScreen() {
             />
           </View>
         </ScrollView>
-      </Sheet>
-
-      <Sheet visible={section !== null} onClose={() => setSection(null)} maxHeight="70%">
-        <Text style={styles.sheetTitle}>{section}</Text>
-        <Text style={styles.sheetSub}>
-          Changes here update your public booking page.
-        </Text>
-        <Field
-          label="NOTE"
-          placeholder="Add details for your team or clients"
-          multiline
-          style={{ minHeight: 76, textAlignVertical: 'top' }}
-        />
-        <View style={styles.sheetActions}>
-          <Button label="Cancel" variant="soft" small style={{ flex: 1 }} onPress={() => setSection(null)} />
-          <Button
-            label="Save"
-            small
-            style={{ flex: 1 }}
-            onPress={() => {
-              setSection(null)
-              showToast('Settings saved')
-            }}
-          />
-        </View>
       </Sheet>
 
       <Sheet visible={help} onClose={() => setHelp(false)} maxHeight="50%">

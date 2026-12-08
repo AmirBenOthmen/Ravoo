@@ -31,7 +31,7 @@ const distanceKm = (lat?: number | null, lng?: number | null) => {
 export default function SearchScreenView() {
   const { scope, view } = useLocalSearchParams<{ scope?: string; view?: string }>()
   const router = useRouter()
-  const { pros } = useStore()
+  const { pros, favorites, appts, role } = useStore()
   const myProsOnly = scope === 'my-pros'
   const [mapView, setMapView] = useState(view === 'map')
   const [selectedPin, setSelectedPin] = useState(0)
@@ -79,7 +79,13 @@ export default function SearchScreenView() {
       (!topRated || item.rating >= 4.8)
     )
   })
-  const displayed = myProsOnly ? filtered.slice(0, 4) : filtered
+  // "My Pros" = favourites plus pros the client has booked with.
+  const trusted = useMemo(() => {
+    const ids = new Set(favorites)
+    if (role === 'client') appts.forEach((appt) => appt.pro_id && ids.add(appt.pro_id))
+    return ids
+  }, [appts, favorites, role])
+  const displayed = myProsOnly ? filtered.filter((item) => trusted.has(item.id)) : filtered
   const active = displayed[selectedPin] ?? displayed[0]
 
   return (
@@ -96,7 +102,11 @@ export default function SearchScreenView() {
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.noteTitle}>Your trusted professionals</Text>
-            <Text style={styles.noteText}>Pros you follow or have booked before.</Text>
+            <Text style={styles.noteText}>
+              {displayed.length
+                ? 'Pros you saved or have booked before.'
+                : 'Tap the heart on a pro to keep them here.'}
+            </Text>
           </View>
         </View>
       ) : null}

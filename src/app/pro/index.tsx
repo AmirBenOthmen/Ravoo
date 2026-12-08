@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router'
 import { useState } from 'react'
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 
@@ -5,7 +6,6 @@ import { Screen } from '../../components/layout'
 import { ApptRow, EarnCard, Metric } from '../../components/parts'
 import { ApptSheet, ProBookingSheet } from '../../components/sheets'
 import { Button, ToggleInline } from '../../components/ui'
-import { SAMI_PRO_ID } from '../../lib/api'
 import { headerDate, todayLabel, weekDays } from '../../lib/dates'
 import { photos, weeklyCapacity } from '../../lib/demo'
 import { earning, occupancy } from '../../lib/metrics'
@@ -14,7 +14,8 @@ import { colors, fonts, radius, softShadow } from '../../lib/theme'
 import type { Appt } from '../../lib/types'
 
 export default function ProDashboardScreen() {
-  const { appts, pros, paused, setPaused, go, showToast, upsertAppt, identity } = useStore()
+  const { appts, pro, paused, setPaused, go, showToast, upsertAppt, identity } = useStore()
+  const router = useRouter()
   const [detail, setDetail] = useState<Appt | null>(null)
   const [sheet, setSheet] = useState<{ mode: 'booking' | 'block'; initial?: Appt | null } | null>(
     null,
@@ -34,7 +35,7 @@ export default function ProDashboardScreen() {
   const weeklyTotal = perDay.reduce((sum, value) => sum + value, 0)
   const max = Math.max(...perDay, 1)
   const openRate = occupancy(live, weeklyCapacity)
-  const proRecord = pros.find((pro) => pro.id === SAMI_PRO_ID) ?? pros[0]
+  const proRecord = pro
   const firstName = (
     proRecord?.owner_name ||
     proRecord?.business_name ||
@@ -224,7 +225,12 @@ export default function ProDashboardScreen() {
       </View>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginTop: 18, paddingBottom: 6 }}>
-        <Button label="View public page" variant="soft" small onPress={() => go('pro')} />
+        <Button
+          label="View public page"
+          variant="soft"
+          small
+          onPress={() => (pro ? router.push(`/pro/${pro.slug}` as never) : go('proProfile'))}
+        />
         <Button label="Manage hours" variant="soft" small onPress={() => go('availability')} />
         <Button label="Portfolio" variant="soft" small onPress={() => go('portfolio')} />
       </ScrollView>

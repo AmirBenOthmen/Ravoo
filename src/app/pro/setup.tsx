@@ -1,6 +1,6 @@
 import * as ImagePicker from 'expo-image-picker'
 import { useRouter } from 'expo-router'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 
 import { Screen } from '../../components/layout'
@@ -11,16 +11,23 @@ import { colors, fonts, radius, softShadow } from '../../lib/theme'
 const PROFESSIONS = ['Barber', 'Hairdresser', 'Nail artist', 'Mechanic']
 
 export default function ProSetupScreen() {
-  const { completeProOnboarding, identity, saveIdentity, savePortfolio, portfolio, showToast } =
-    useStore()
+  const { createPro, currentUser, authenticated, openLogin, hasPro, pro, showToast } = useStore()
   const router = useRouter()
   const [step, setStep] = useState(1)
   const [profession, setProfession] = useState(PROFESSIONS[0])
-  const [business, setBusiness] = useState(identity.shop || '')
-  const [location, setLocation] = useState(identity.location || '')
-  const [hours, setHours] = useState('Tue–Sun, 09:00–19:00')
-  const [service, setService] = useState('')
+  const [business, setBusiness] = useState('')
+  const [location, setLocation] = useState('')
+  const [phone, setPhone] = useState(currentUser?.phone || '')
+  const [serviceName, setServiceName] = useState('')
+  const [serviceMinutes, setServiceMinutes] = useState('45')
+  const [servicePrice, setServicePrice] = useState('')
   const [photo, setPhoto] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  // Someone who already has a business goes straight to it.
+  useEffect(() => {
+    if (hasPro) router.replace('/pro' as never)
+  }, [hasPro, router])
 
   const pickPhoto = async () => {
     try {
@@ -48,36 +55,49 @@ export default function ProSetupScreen() {
     }
   }
 
-  const finish = () => {
-    const [rawName, , rawPrice] = service.split(' · ')
-    const firstService = rawName?.trim() || 'First look'
-    const firstPrice =
-      Number((rawPrice || '').replace(/[^\d.]/g, '')) || 0
-
-    saveIdentity({
-      ...identity,
-      name: identity.name || business.trim() || 'New pro',
-      shop: business,
-      location,
-    })
-    if (photo) {
-      savePortfolio([
-        {
-          id: Date.now(),
-          image: photo,
-          images: [photo],
-          caption: 'First look on Ravoo.',
-          album: 'Fades',
-          service: firstService,
-          price: firstPrice,
-          views: 0,
-          saves: 0,
-          bookings: 0,
-        },
-        ...portfolio,
-      ])
+  const next = () => {
+    if (step === 1 && (!business.trim() || !location.trim())) {
+      showToast('Add your business name and location')
+      return
     }
-    completeProOnboarding()
+    if (step === 2) {
+      if (!serviceName.trim()) {
+        showToast('Add at least one service')
+        return
+      }
+      if (!(Number(servicePrice) > 0)) {
+        showToast('Enter a price for your service')
+        return
+      }
+    }
+    setStep(step + 1)
+  }
+
+  const finish = async () => {
+    if (saving || pro) return
+    if (!authenticated) {
+      openLogin('proOnboarding')
+      showToast('Create an account to publish your business')
+      return
+    }
+    setSaving(true)
+    const minutes = Math.max(5, Number.parseInt(serviceMinutes, 10) || 30)
+    await createPro({
+      business_name: business.trim(),
+      owner_name: currentUser?.fullName,
+      profession,
+      address: location.trim(),
+      phone: phone.trim() || undefined,
+      portfolio_image: photo || undefined,
+      services: [
+        {
+          name: serviceName.trim(),
+          duration: `${minutes} min`,
+          price: Number(servicePrice) || 0,
+        },
+      ],
+    })
+    setSaving(false)
   }
 
   return (
@@ -138,20 +158,58 @@ export default function ProSetupScreen() {
               </Pressable>
             ))}
           </ScrollView>
-          <Field label="BUSINESS NAME" value={business} onChangeText={setBusiness} />
-          <Field label="LOCATION" value={location} onChangeText={setLocation} />
+          <Field
+            label="BUSINESS NAME"
+            placeholder="e.g. Studio Amir"
+            value={business}
+            onChangeText={setBusiness}
+          />
+          <Field
+            label="ADDRESS"
+            placeholder="Street, City"
+            value={location}
+            onChangeText={setLocation}
+          />
+          <Field
+            label="PHONE (OPTIONAL)"
+            placeholder="+216 20 000 000"
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+          />
         </View>
       ) : null}
 
       {step === 2 ? (
         <View style={{ gap: 12 }}>
-          <Field label="WORKING HOURS" value={hours} onChangeText={setHours} />
           <Field
             label="FIRST SERVICE"
-            placeholder="e.g. Signature fade · 45 min · 35 DT"
-            value={service}
-            onChangeText={setService}
+            placeholder="e.g. Signature fade"
+            value={serviceName}
+            onChangeText={setServiceName}
           />
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Field
+                label="DURATION (MIN)"
+                value={serviceMinutes}
+                onChangeText={setServiceMinutes}
+                keyboardType="number-pad"
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Field
+                label="PRICE (DT)"
+                placeholder="35"
+                value={servicePrice}
+                onChangeText={setServicePrice}
+                keyboardType="decimal-pad"
+              />
+            </View>
+          </View>
+          <Text style={styles.footnote}>
+            Default hours: Monday–Saturday, 09:00–19:00. Change them anytime in the Hours tab.
+          </Text>
           <Pressable onPress={pickPhoto} style={styles.uploader}>
             {photo ? (
               <Image source={{ uri: photo }} style={styles.uploaderImage} />
@@ -181,7 +239,7 @@ export default function ProSetupScreen() {
               .replace(/^-|-$/g, '')}
           </Text>
           <Text style={styles.linkText}>
-            Your booking page is live and ready to share.
+            Publish to make your booking page live and ready to share.
           </Text>
           <View style={styles.readyRow}>
             {['Profile', 'Services', 'Hours', 'Portfolio'].map((item) => (
@@ -195,11 +253,12 @@ export default function ProSetupScreen() {
       ) : null}
 
       <Button
-        label={step < 3 ? 'Continue' : 'Open Pro mode'}
+        label={step < 3 ? 'Continue' : authenticated ? 'Publish my business' : 'Sign in to publish'}
         icon="arrow"
         wide
+        loading={saving}
         style={{ marginTop: 22 }}
-        onPress={() => (step < 3 ? setStep(step + 1) : finish())}
+        onPress={() => (step < 3 ? next() : void finish())}
       />
       <View style={{ paddingTop: 14, alignItems: 'center' }}>
         <Text style={styles.footnote}>

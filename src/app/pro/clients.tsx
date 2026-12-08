@@ -360,6 +360,7 @@ export default function ClientsScreen() {
         onClose={() => setMessageTarget(null)}
         recipientName={messageTarget?.name || 'Client'}
         recipientPhone={messageTarget?.phone}
+        thread={messageTarget ? { clientName: messageTarget.name } : undefined}
         isPro={true}
       />
     </Screen>

@@ -1,27 +1,62 @@
 import { useRouter } from 'expo-router'
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { Screen } from '../../components/layout'
 import { Button, Icon } from '../../components/ui'
-import { longDay, todayLabel } from '../../lib/dates'
+import { longDay, toMinutes, todayLabel, weekDates, weekDays } from '../../lib/dates'
 import { photos } from '../../lib/demo'
 import { useStore } from '../../lib/store'
 import { colors, fonts, radius, softShadow } from '../../lib/theme'
 
 export default function SuccessScreen() {
-  const { lastBooking, clientData, go, showToast, services, pros } = useStore()
+  const { lastBooking, clientData, currentUser, go, showToast, pros } = useStore()
   const router = useRouter()
 
   const booking = lastBooking
-  const firstName = (clientData.name || 'there').split(' ')[0]
-  const price = booking?.price ?? services[0]?.price ?? 35
+  const firstName = (currentUser?.fullName || clientData.name || 'there').split(' ')[0]
+  const price = booking?.price ?? 0
   const day = booking?.day ?? todayLabel
-  const time = booking?.time ?? '4:30 PM'
-  const service = booking?.service ?? services[0]?.name ?? 'Signature fade'
-  const pro = pros.find((item) => item.id === booking?.pro_id) ?? pros[0]
+  const time = booking?.time ?? ''
+  const service = booking?.service ?? 'Your appointment'
+  const pro = pros.find((item) => item.id === booking?.pro_id)
   const proName = pro?.owner_name || pro?.business_name || 'your pro'
   const proFirstName = proName.split(' ')[0]
   const proAvatar = pro?.avatar_url || photos.portrait
+
+  /** Opens a pre-filled Google Calendar event (works on web and phones). */
+  const addToCalendar = () => {
+    const index = weekDays.indexOf(day)
+    const minutes = toMinutes(time)
+    if (index < 0 || minutes < 0) {
+      showToast('Could not read the appointment date')
+      return
+    }
+    const start = new Date(weekDates[index])
+    start.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0)
+    const end = new Date(start.getTime() + 60 * 60_000)
+    const stamp = (date: Date) => date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
+    const params = new URLSearchParams({
+      action: 'TEMPLATE',
+      text: `${service} with ${proName}`,
+      dates: `${stamp(start)}/${stamp(end)}`,
+      details: 'Booked on Ravoo',
+      location: pro?.address || pro?.city || '',
+    })
+    Linking.openURL(`https://calendar.google.com/calendar/render?${params}`).catch(() =>
+      showToast('Could not open your calendar'),
+    )
+  }
+
+  const openDirections = () => {
+    const address = pro?.address || pro?.city
+    if (!address) {
+      showToast('Address not available')
+      return
+    }
+    Linking.openURL(
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`,
+    ).catch(() => showToast(address))
+  }
 
   return (
     <Screen nav={false} topBar={false} bottomInset={24} contentStyle={styles.page}>
@@ -32,10 +67,14 @@ export default function SuccessScreen() {
         </View>
       </View>
 
-      <Text style={styles.eyebrow}>BOOKING CONFIRMED</Text>
+      <Text style={styles.eyebrow}>
+        {booking?.status === 'Confirmed' ? 'BOOKING CONFIRMED' : 'BOOKING REQUEST SENT'}
+      </Text>
       <Text style={styles.title}>You’re all set, {firstName}!</Text>
       <Text style={styles.subtitle}>
-        {proFirstName} is expecting you on {longDay(day)} at {time}.
+        {booking?.status === 'Confirmed'
+          ? `${proFirstName} is expecting you on ${longDay(day)} at ${time}.`
+          : `${proFirstName} will confirm your visit on ${longDay(day)} at ${time}. You'll see it in Bookings.`}
       </Text>
 
       <View style={styles.ticket}>
@@ -65,9 +104,7 @@ export default function SuccessScreen() {
         </View>
         <Pressable
           style={styles.ticketFoot}
-          onPress={() =>
-            showToast('Not added — connect a calendar to enable reminders')
-          }
+          onPress={addToCalendar}
         >
           <Icon name="calendar" size={16} color={colors.violet} />
           <Text style={styles.ticketFootText}>Add to calendar</Text>
@@ -88,7 +125,7 @@ export default function SuccessScreen() {
         wide
         icon="pin"
         style={{ marginTop: 9 }}
-        onPress={() => showToast('Opening 14 Avenue Habib Bourguiba, La Marsa')}
+        onPress={openDirections}
       />
       <Pressable
         onPress={() => router.replace('/home')}
